@@ -107,6 +107,17 @@ describe("stale results", () => {
     assert.match(seen[3]!.reason, /nothing new/);
   });
 
+  it("warns first when parallel results jump past the limit", () => {
+    const guard = createLoopGuard();
+    const actions: string[] = [];
+    for (let turn = 0; turn < 4; turn++) {
+      const calls = [0, 1, 2, 3].map((i) => ({ name: "read", args: { turn, i } }));
+      actions.push(calls.map((call) => guard.check(call)).at(0)!.action);
+      for (const call of calls) guard.result(call, "same");
+    }
+    assert.deepEqual(actions, ["continue", "continue", "warn", "stop"]);
+  });
+
   it("resets when something new arrives", () => {
     const guard = createLoopGuard({ maxStale: 2 });
     const results = ["x", "x", "y", "x", "z", "y"];
@@ -169,6 +180,15 @@ describe("hard limits", () => {
     assert.equal(guard.check({ ...search("b"), cost: 0.25 }).code, "cost");
   });
 
+  it("keeps counting cost when one amount is missing, and rejects NaN", () => {
+    const guard = createLoopGuard({ maxCost: 1 });
+    guard.addCost(undefined as unknown as number);
+    assert.throws(() => guard.addCost(NaN), TypeError);
+    guard.addCost(5);
+    assert.equal(guard.stats().cost, 5);
+    assert.equal(guard.check({ name: "x" }).code, "cost");
+  });
+
   it("warns about each limit only once", () => {
     const guard = createLoopGuard({ maxSteps: 100, warnAt: 0.02 });
     assert.equal(guard.check(search("a")).action, "continue");
@@ -215,6 +235,21 @@ describe("guard", () => {
     const guard = createLoopGuard({ maxRepeats: 2, warnings: 0 });
     guard.check({ name: "t", args: 1 });
     assert.equal(guard.check({ name: "t", args: "1" }).action, "continue");
+  });
+
+  it("tells Map, Set and URL values apart", () => {
+    const guard = createLoopGuard({ maxRepeats: 2, maxCycles: 99 });
+    for (const [a, b] of [
+      [new Map([["p", 1]]), new Map([["p", 2]])],
+      [new Set([1]), new Set([2])],
+      [new URL("https://a.test/1"), new URL("https://a.test/2")],
+    ]) {
+      assert.equal(guard.check({ name: "x", args: { v: a } }).action, "continue");
+      assert.equal(guard.check({ name: "x", args: { v: b } }).action, "continue");
+    }
+    guard.reset();
+    guard.check({ name: "x", args: new Map([["p", 1]]) });
+    assert.equal(guard.check({ name: "x", args: new Map([["p", 1]]) }).code, "repeat");
   });
 
   it("works with no options", () => {

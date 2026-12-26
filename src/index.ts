@@ -101,6 +101,7 @@ export function createLoopGuard(options: LoopGuardOptions = {}): LoopGuard {
   let steps = 0;
   let cost = 0;
   let stale = 0;
+  let staleWarned = 0;
   let history: Step[] = [];
   let stopped: Verdict | undefined;
   const softWarned = new Set<Code>();
@@ -108,7 +109,15 @@ export function createLoopGuard(options: LoopGuardOptions = {}): LoopGuard {
   function settle(step: Step, result: unknown): void {
     const value = fingerprint(normalize(result));
     stale = history.some((other) => other !== step && other.result === value) ? stale + 1 : 0;
+    if (stale === 0) staleWarned = 0;
     step.result = value;
+  }
+
+  function spend(amount: number | undefined): void {
+    if (amount === undefined || amount === null) return;
+    // One NaN would make every later comparison with maxCost false and turn the limit off.
+    if (typeof amount !== "number" || Number.isNaN(amount)) throw new TypeError(`Cost must be a number, got ${String(amount)}`);
+    cost += amount;
   }
 
   function repeats(step: Step): { count: number; same: boolean } {
@@ -186,18 +195,21 @@ export function createLoopGuard(options: LoopGuardOptions = {}): LoopGuard {
     if (cycleAction !== "continue") {
       found.push(verdict(cycleAction, "cycle", `You've gone back and forth between ${looped.names.join(", ")} ${looped.count} times. ${NEXT_MOVE}`, looped.count));
     }
-    const staleAction = grade(stale, maxStale);
+    // Parallel calls can report several results between two checks and jump past the warning.
+    const staleAction = staleWarned < warnings && stale >= maxStale ? "warn" : grade(stale, maxStale);
     if (staleAction !== "continue") {
       found.push(verdict(staleAction, "stale", `Your last ${stale} tool results had nothing new in them. ${NEXT_MOVE}`, stale));
     }
-    return found.find((item) => item.action === "stop") ?? found[0];
+    const worst = found.find((item) => item.action === "stop") ?? found[0];
+    if (worst?.code === "stale") staleWarned++;
+    return worst;
   }
 
   return {
     check(call) {
       if (stopped) return stopped;
       steps++;
-      cost += call.cost ?? 0;
+      spend(call.cost);
       const step: Step = { key: fingerprint([call.name, call.args]), name: call.name, result: undefined };
       const watched = !ignore.has(call.name);
       if (watched) {
@@ -213,7 +225,7 @@ export function createLoopGuard(options: LoopGuardOptions = {}): LoopGuard {
       return found ?? softLimit(elapsed) ?? CONTINUE;
     },
     result(call, result, amount) {
-      cost += amount ?? 0;
+      spend(amount);
       const key = fingerprint([call.name, call.args]);
       for (let i = history.length - 1; i >= 0; i--) {
         const step = history[i]!;
@@ -221,7 +233,7 @@ export function createLoopGuard(options: LoopGuardOptions = {}): LoopGuard {
       }
     },
     addCost(amount) {
-      cost += amount;
+      spend(amount);
     },
     stats() {
       return { steps, cost, elapsedMs: now() - started, stopped: stopped !== undefined };
@@ -231,6 +243,7 @@ export function createLoopGuard(options: LoopGuardOptions = {}): LoopGuard {
       steps = 0;
       cost = 0;
       stale = 0;
+      staleWarned = 0;
       history = [];
       stopped = undefined;
       softWarned.clear();
@@ -262,11 +275,18 @@ function stable(value: unknown, parents: Set<object>): string {
   if (value instanceof Date) return `date:${value.getTime()}`;
   if (value instanceof Error) return `error:${value.name}:${value.message}`;
   parents.add(value);
-  const text = Array.isArray(value)
-    ? `[${value.map((item) => stable(item, parents)).join(",")}]`
-    : `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stable((value as Record<string, unknown>)[key], parents)}`).join(",")}}`;
+  const text = members(value, (item) => stable(item, parents));
   parents.delete(value);
   return text;
+}
+
+function members(value: object, text: (item: unknown) => string): string {
+  const { toJSON } = value as { toJSON?: unknown };
+  if (typeof toJSON === "function") return text(toJSON.call(value)); // a URL, for example, has no keys of its own
+  if (value instanceof Map) return `map:${text([...value])}`;
+  if (value instanceof Set) return `set:${text([...value])}`;
+  if (Array.isArray(value)) return `[${value.map(text).join(",")}]`;
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${text((value as Record<string, unknown>)[key])}`).join(",")}}`;
 }
 
 /** cyrb53: small and dependency free, so long results don't sit in memory. */

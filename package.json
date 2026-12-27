@@ -1,6 +1,6 @@
 {
   "name": "loopstop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Loop guard for any AI agent: call it once per step and it tells you to continue, warn or stop. Catches repeated calls, ping-pong patterns, stalled progress and step, time or cost limits. Zero dependencies.",
   "keywords": [
     "agent",
